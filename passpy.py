@@ -1,16 +1,22 @@
+# passpy_secure.py
+
 import sys
 import os
 import threading
+import signal
 from pathlib import Path
+from typing import List, Dict
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QAction
 from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtCore import Qt
 
-# Ensure correct platform integration for macOS (not necessary on most systems, but sometimes helps with tray issues)
-os.environ['QT_QPA_PLATFORM'] = 'cocoa'
+# Устанавливаем платформенный плагин Qt только на macOS (избегаем побочных эффектов на других ОС)
+if sys.platform == "darwin":
+    os.environ['QT_QPA_PLATFORM'] = 'cocoa'
 
-# List of accounts with resource, login, and password
-ACCOUNTS = [
+# ВНИМАНИЕ: хранить пароли в коде небезопасно. Это демонстрационный список.
+# В продакшн-использовании — храните в системном хранилище секретов или в зашифрованном файле.
+ACCOUNTS: List[Dict[str, str]] = [
     {'resource': 'GitHub', 'login': 'admin', 'password': 'ghp_pass'},
     {'resource': 'GitHub', 'login': 'user', 'password': 'ghu_pass'},
     {'resource': 'Router', 'login': 'admin', 'password': 'router_admin_pass'},
@@ -18,100 +24,160 @@ ACCOUNTS = [
     {'resource': 'Server', 'login': 'admin', 'password': 'server_admin_pass'},
 ]
 
-# Define path to the icon (PNG recommended, 32x32 for tray)
 BASE_DIR = Path(__file__).parent.resolve()
 ICON_PATH = BASE_DIR / 'icon.png'
 
-def copy_password(password):
-    """
-    Copy the given password to the system clipboard and print info to the console.
-    """
+def mask_secret(secret: str, visible: int = 2) -> str:
+    """Маскирует секрет в логах: показывает только первые/последние символы."""
+    if not secret:
+        return ""
+    if len(secret) <= visible * 2:
+        return "*" * len(secret)
+    return f"{secret[:visible]}{'*' * (len(secret) - visible*2)}{secret[-visible:]}"
+
+def copy_password(password: str, tray: QSystemTrayIcon) -> None:
+    """Копирует пароль в буфер обмена. Логи без раскрытия секрета."""
     clipboard = QApplication.clipboard()
     clipboard.setText(password)
-    print(f'[INFO] Copied to clipboard: {password}')
+    masked = mask_secret(password)
+    print(f'[INFO] Password copied to clipboard: {masked}')
+    # Попытка показать уведомление (на некоторых системах может не отобразиться)
+    try:
+        tray.showMessage("Password Copied", "Пароль скопирован в буфер обмена", QSystemTrayIcon.Information, 2000)
+    except Exception as e:
+        print(f'[DEBUG] Unable to show tray message: {e}')
 
-def console_exit_monitor(app):
+def console_exit_monitor(app: QApplication) -> None:
     """
-    Reads input from the terminal in a separate thread.
-    If the user types 'exit' or 'quit', the application closes.
+    Чтение из stdin в отдельном потоке. 'exit'/'quit' закрывают приложение.
+    Если stdin не TTY или закрыт — поток завершится.
     """
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            # Если запускаем из GUI без терминала — не мониторим
+            print('[DEBUG] stdin is not a TTY; console exit monitor disabled.')
+            return
+    except Exception:
+        # На всякий случай не падаем
+        pass
+
+    print('[DEBUG] Console monitor active. Type "exit" or "quit" to close.')
     while True:
         cmd = sys.stdin.readline()
-        if cmd is None:
-            continue  # Defensive: should not happen unless closed
+        if cmd == '' or cmd is None:
+            # EOF — завершаем
+            print('[DEBUG] stdin closed; stopping console monitor.')
+            break
         if cmd.strip().lower() in ('exit', 'quit'):
             print('[INFO] Console exit command received, quitting the application...')
             app.quit()
             break
 
-print('[DEBUG] Starting application...')
-
-# Create the main QApplication object (must be done before any Qt widgets)
-app = QApplication(sys.argv)
-print('[DEBUG] QApplication created.')
-
-# Load icon for the tray. If loading fails, create a blue default pixmap.
-if ICON_PATH.exists():
-    icon = QIcon(str(ICON_PATH))
-    if icon.isNull():
-        print(f'[WARNING] Failed to load icon: {ICON_PATH}. Using default icon.')
-        pixmap = QPixmap(32, 32)
-        pixmap.fill(Qt.blue)
-        icon = QIcon(pixmap)
+def load_tray_icon() -> QIcon:
+    """Загружает иконку или создаёт синюю заглушку."""
+    if ICON_PATH.exists():
+        icon = QIcon(str(ICON_PATH))
+        if icon.isNull():
+            print(f'[WARNING] Failed to load icon: {ICON_PATH}. Using default blue icon.')
+        else:
+            print(f'[DEBUG] Icon loaded: {ICON_PATH}')
+            return icon
     else:
-        print(f'[DEBUG] Icon loaded: {ICON_PATH}')
-else:
-    print(f'[WARNING] Icon not found: {ICON_PATH}. Using default icon.')
+        print(f'[WARNING] Icon not found: {ICON_PATH}. Using default blue icon.')
+
     pixmap = QPixmap(32, 32)
     pixmap.fill(Qt.blue)
-    icon = QIcon(pixmap)
+    return QIcon(pixmap)
 
-# Create the system tray icon with the icon loaded above
-tray = QSystemTrayIcon(icon, app)
-print('[DEBUG] QSystemTrayIcon created.')
+def build_menu(tray: QSystemTrayIcon, accounts: List[Dict[str, str]]) -> QMenu:
+    """Создаёт меню, группируя записи по ресурсам с подменю логинов для удобства."""
+    menu = QMenu()
 
-# Build the context menu for the tray icon
-menu = QMenu()
-print('[DEBUG] QMenu (context menu) created.')
+    # Группируем по ресурсу
+    by_resource: Dict[str, List[Dict[str, str]]] = {}
+    for acc in accounts:
+        by_resource.setdefault(acc['resource'], []).append(acc)
 
-# Store action objects to prevent Python garbage collection (otherwise slots/signals may get disconnected)
-actions = []
+    # Добавляем подменю для каждого ресурса
+    actions: List[QAction] = []
 
-def add_account_action(account):
-    """
-    Add an action for each account to the tray menu that will copy the password to clipboard.
-    """
-    label = f"{account['resource']} — {account['login']}"
-    action = QAction(label, tray)
-    # Using lambda with default argument to bind the current password (avoids late binding)
-    action.triggered.connect(lambda checked, p=account['password']: copy_password(p))
-    menu.addAction(action)
-    actions.append(action)
-    print(f'[DEBUG] Action added: {label}')
+    for resource, items in sorted(by_resource.items()):
+        if len(items) == 1:
+            # Если только один логин — делаем плоскую запись
+            acc = items[0]
+            label = f"{resource} — {acc['login']}"
+            action = QAction(label, tray)
+            action.triggered.connect(lambda checked=False, p=acc['password']: copy_password(p, tray))
+            menu.addAction(action)
+            actions.append(action)
+            print(f'[DEBUG] Action added: {label}')
+        else:
+            sub = menu.addMenu(resource)
+            for acc in items:
+                label = f"{acc['login']}"
+                action = QAction(label, tray)
+                action.triggered.connect(lambda checked=False, p=acc['password']: copy_password(p, tray))
+                sub.addAction(action)
+                actions.append(action)
+                print(f'[DEBUG] Sub-action added: {resource} / {label}')
 
-# Add a menu item and action for each account (account password is copied to clipboard on click)
-for account in ACCOUNTS:
-    add_account_action(account)
+    menu.addSeparator()
+    exit_action = QAction("Exit", tray)
+    exit_action.triggered.connect(lambda: safe_quit(tray))
+    menu.addAction(exit_action)
+    actions.append(exit_action)
+    print('[DEBUG] Exit action added.')
 
-# Add an "Exit" action to the menu so user can exit from the tray menu as well
-exit_action = QAction("Exit", tray)
-exit_action.triggered.connect(app.quit)
-menu.addAction(exit_action)
-actions.append(exit_action)
-print('[DEBUG] Exit action added.')
+    # Храним actions в атрибуте меню, чтобы избежать GC
+    menu._actions_ref = actions
+    return menu
 
-# Attach the built menu to the tray icon
-tray.setContextMenu(menu)
-print('[DEBUG] Context menu attached to tray icon.')
+def safe_quit(tray: QSystemTrayIcon) -> None:
+    """Аккуратное завершение: скрыть трей, затем выйти."""
+    try:
+        tray.hide()
+    except Exception:
+        pass
+    QApplication.quit()
 
-# Make the tray icon visible in the system tray
-tray.setVisible(True)
-print('[DEBUG] Tray icon set to visible.')
+def setup_signals(app: QApplication, tray: QSystemTrayIcon) -> None:
+    """Перехват системных сигналов для корректного выхода."""
+    def handler(signum, frame):
+        print(f'[INFO] Received signal {signum}, shutting down.')
+        safe_quit(tray)
 
-# Start separate thread that monitors for 'exit' or 'quit' typed in terminal
-monitor_thread = threading.Thread(target=console_exit_monitor, args=(app,), daemon=True)
-monitor_thread.start()
-print('[DEBUG] Console input monitor thread started (type "exit" or "quit" to close the app).')
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, handler)
+        except Exception:
+            # На Windows SIGTERM может не поддерживаться
+            pass
 
-# Start the main Qt event loop; program will stay running until the user clicks "Exit" in the tray or types "exit"/"quit"
-sys.exit(app.exec_())
+def main() -> int:
+    print('[DEBUG] Starting application...')
+    app = QApplication(sys.argv)
+    QApplication.setApplicationName("PassPy")
+    print('[DEBUG] QApplication created.')
+
+    icon = load_tray_icon()
+    tray = QSystemTrayIcon(icon, app)
+    print('[DEBUG] QSystemTrayIcon created.')
+
+    menu = build_menu(tray, ACCOUNTS)
+    tray.setContextMenu(menu)
+    print('[DEBUG] Context menu attached to tray icon.')
+
+    tray.setVisible(True)
+    print('[DEBUG] Tray icon set to visible.')
+
+    # Поток мониторинга консоли
+    monitor_thread = threading.Thread(target=console_exit_monitor, args=(app,), daemon=True)
+    monitor_thread.start()
+    print('[DEBUG] Console input monitor thread started (type "exit" or "quit" to close the app).')
+
+    setup_signals(app, tray)
+
+    return app.exec_()
+
+if __name__ == "__main__":
+    sys.exit(main())
