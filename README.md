@@ -10,30 +10,32 @@
 [![Stars](https://img.shields.io/github/stars/VioletSoul/PassPy.svg?style=social)](https://github.com/VioletSoul/PassPy)
 [![Last Commit](https://img.shields.io/github/last-commit/VioletSoul/PassPy.svg)](https://github.com/VioletSoul/PassPy/commits/main)
 
-A simple and cross-platform system tray application written in Python using PyQt5.  
-It allows you to quickly copy passwords for different accounts and resources directly from your system tray.
+A simple, cross-platform system tray application written in Python using PyQt5.  
+It lets you quickly copy passwords for different accounts and resources directly from your system tray — no main window required.
 
 ---
 
 ## ✨ Features
 
-- **Quick access** to passwords from the tray menu
-- **Supports multiple resources and logins** (e.g., several "admin" accounts for different services)
-- **Custom tray icon** support (with fallback to a default blue icon)
-- **Cross-platform:** works on Windows, macOS, and Linux
+- Quick access to passwords from the tray menu
+- Supports multiple resources and logins (e.g., several “admin” accounts for different services)
+- Custom tray icon support (with fallback to a default blue icon)
+- Cross-platform: works on Windows, macOS, and Linux
+- Can quit either via tray menu or by typing “exit” / “quit” in the terminal
+- Detailed debug output in the console for troubleshooting and development
 
 ---
 
 ## 🚀 Installation
 
-1. **Clone the repository or download the script.**
-2. **Install PyQt5** (if not already installed):
+1. Clone the repository or download the script.
+2. Install PyQt5 (if not already installed):
 
-    ```
-    pip install PyQt5
-    ```
+```
+pip install PyQt5
+```
 
-3. *(Optional)* Place your `icon.png` file in the same directory as the script for a custom tray icon.
+3. (Optional) Place your file `icon.png` in the same directory as the script for a custom tray icon (32x32 PNG recommended).
 
 ---
 
@@ -41,44 +43,48 @@ It allows you to quickly copy passwords for different accounts and resources dir
 
 1. Run the script:
 
-    ```
-    python passpy.py
-    ```
+```
+python passpy.py
+```
 
 2. The app icon will appear in your system tray.
-3. **Right-click** the tray icon to open the menu.
-4. Click a menu item (formatted as `Resource — Login`) to **copy its password** to the clipboard.
-5. Select **"Exit"** to close the application.
+3. Right-click the tray icon to open the menu. (On macOS, a regular left-click may also open it.)
+4. Click a menu item (“Resource — Login”) to copy its password to the clipboard.
+5. Select “Exit” in the tray menu or type “exit” or “quit” in the terminal to close the application.
 
 ---
 
 ## ⚙️ Customization
 
-- **Add or remove accounts:**  
-  Edit the `ACCOUNTS` list in the script to set your own resources, logins, and passwords.
+Add or remove accounts by editing the ACCOUNTS list:
 
-    ```
-    ACCOUNTS = [
-        {'resource': 'GitHub', 'login': 'admin', 'password': 'ghp_pass'},
-        {'resource': 'Email', 'login': 'admin', 'password': 'mail_admin_pass'},
-        {'resource': 'Server', 'login': 'root', 'password': 'server_root_pass'},
-    ]
-    ```
+```
+ACCOUNTS = [
+{'resource': 'GitHub', 'login': 'admin', 'password': 'ghp_pass'},
+{'resource': 'Email', 'login': 'admin', 'password': 'mail_admin_pass'},
+{'resource': 'Server', 'login': 'root', 'password': 'server_root_pass'},
+]
+```
 
-- **Change the tray icon:**  
-  Place your own `icon.png` in the same directory as the script.  
-  If the icon is missing or fails to load, a default blue icon will be used.
+Change the tray icon by placing your own `icon.png` in the script directory. If the icon is missing or invalid, a default blue icon will be used.
+
+Enable extra debug logging: the script prints step-by-step debug info (icon loading, menu creation, clipboard actions, quitting logic). Comment out the lines with `print('[DEBUG] ...')` for a silent launcher.
 
 ---
 
 ## 🐞 Troubleshooting
 
-- **No tray icon appears:**  
-  Make sure your OS supports tray icons and you have PyQt5 installed.
-- **ModuleNotFoundError:**  
-  Install PyQt5 with `pip install PyQt5`.
-- **Icon not showing:**  
-  Ensure `icon.png` is in the same folder as the script and is a valid PNG file.
+- No tray icon appears: ensure your OS supports tray icons and PyQt5 is installed. On some Linux desktops, you may need legacy tray support.
+- ModuleNotFoundError: install PyQt5:
+
+```
+pip install PyQt5
+```
+
+- Icon not showing: confirm `icon.png` is a valid PNG (ideally 32x32) in the script’s folder.
+- Clipboard issues: some desktop environments restrict clipboard access for tray apps.
+- Menu does not open: try launching from a terminal or restarting the desktop environment. On macOS, normal clicks can open the menu.
+- Debug output missing or stuck: check terminal settings and ensure Python 3 is used.
 
 ---
 
