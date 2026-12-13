@@ -5,10 +5,10 @@ import os
 import threading
 import signal
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QAction
 from PyQt5.QtGui import QIcon, QPixmap
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 
 # Устанавливаем платформенный плагин Qt только на macOS (избегаем побочных эффектов на других ОС)
 if sys.platform == "darwin":
@@ -27,20 +27,31 @@ ACCOUNTS: List[Dict[str, str]] = [
 BASE_DIR = Path(__file__).parent.resolve()
 ICON_PATH = BASE_DIR / 'icon.png'
 
-def mask_secret(secret: str, visible: int = 2) -> str:
-    """Маскирует секрет в логах: показывает только первые/последние символы."""
-    if not secret:
-        return ""
-    if len(secret) <= visible * 2:
-        return "*" * len(secret)
-    return f"{secret[:visible]}{'*' * (len(secret) - visible*2)}{secret[-visible:]}"
+# Через сколько миллисекунд очищать буфер обмена после копирования пароля
+CLIPBOARD_CLEAR_MS = 20_000
+_clipboard_timer: Optional[QTimer] = None
+
+def clear_clipboard_if_unchanged(password: str) -> None:
+    """Очищает буфер обмена, если в нём всё ещё скопированный пароль."""
+    clipboard = QApplication.clipboard()
+    if clipboard.text() == password:
+        clipboard.clear()
+        print('[INFO] Clipboard cleared.')
 
 def copy_password(password: str, tray: QSystemTrayIcon) -> None:
-    """Копирует пароль в буфер обмена. Логи без раскрытия секрета."""
+    """Копирует пароль в буфер обмена и очищает его по таймеру. В лог символы пароля не попадают."""
+    global _clipboard_timer
     clipboard = QApplication.clipboard()
     clipboard.setText(password)
-    masked = mask_secret(password)
-    print(f'[INFO] Password copied to clipboard: {masked}')
+    print(f'[INFO] Password copied to clipboard ({len(password)} chars).')
+
+    if _clipboard_timer is not None:
+        _clipboard_timer.stop()
+    _clipboard_timer = QTimer()
+    _clipboard_timer.setSingleShot(True)
+    _clipboard_timer.timeout.connect(lambda: clear_clipboard_if_unchanged(password))
+    _clipboard_timer.start(CLIPBOARD_CLEAR_MS)
+
     # Попытка показать уведомление (на некоторых системах может не отобразиться)
     try:
         tray.showMessage("Password Copied", "Пароль скопирован в буфер обмена", QSystemTrayIcon.Information, 2000)
@@ -140,8 +151,13 @@ def safe_quit(tray: QSystemTrayIcon) -> None:
         pass
     QApplication.quit()
 
-def setup_signals(app: QApplication, tray: QSystemTrayIcon) -> None:
-    """Перехват системных сигналов для корректного выхода."""
+def setup_signals(app: QApplication, tray: QSystemTrayIcon) -> QTimer:
+    """Перехват системных сигналов для корректного выхода.
+
+    Пока работает цикл событий Qt, Python не получает управление и обработчики сигналов
+    не вызываются. Поэтому возвращаем таймер, который периодически передаёт управление
+    интерпретатору; его нужно сохранить в переменной на всё время работы приложения.
+    """
     def handler(signum, frame):
         print(f'[INFO] Received signal {signum}, shutting down.')
         safe_quit(tray)
@@ -153,11 +169,20 @@ def setup_signals(app: QApplication, tray: QSystemTrayIcon) -> None:
             # На Windows SIGTERM может не поддерживаться
             pass
 
+    keepalive = QTimer()
+    keepalive.timeout.connect(lambda: None)
+    keepalive.start(200)
+    return keepalive
+
 def main() -> int:
     print('[DEBUG] Starting application...')
     app = QApplication(sys.argv)
     QApplication.setApplicationName("PassPy")
     print('[DEBUG] QApplication created.')
+
+    if not QSystemTrayIcon.isSystemTrayAvailable():
+        print('[ERROR] System tray is not available on this system.')
+        return 1
 
     icon = load_tray_icon()
     tray = QSystemTrayIcon(icon, app)
@@ -175,7 +200,7 @@ def main() -> int:
     monitor_thread.start()
     print('[DEBUG] Console input monitor thread started (type "exit" or "quit" to close the app).')
 
-    setup_signals(app, tray)
+    keepalive = setup_signals(app, tray)  # noqa: F841 (таймер должен жить до выхода)
 
     return app.exec_()
 
